@@ -1616,6 +1616,80 @@ mod tests {
         }
     }
 
+    /// Profile *selection* for the two chips the T620 actually carries.
+    ///
+    /// `maxwell_pascal_chip_profiles_match_rea_hal_table` proves the table's
+    /// encoding. This proves that the selectors land on the right row: the
+    /// Tesla M10 (GM204, Maxwell 2) must resolve to the Maxwell-2 profile with
+    /// MMU v1, and the Tesla P40 (GP102, Pascal) to the Pascal profile with
+    /// MMU v2. A wrong selection makes every later hardware stage fail for the
+    /// wrong reason.
+    #[test]
+    fn gm204_gp102_profile_selection_matches_rea_table() {
+        let gm204 = chip::profile_for_arch_impl(0x12, 0x04).expect("GM204 profile");
+        assert_eq!(gm204.id, chip::ChipId::Gm204);
+        assert_eq!(gm204.arch, 0x12);
+        assert_eq!(gm204.impl_id, 0x04);
+        assert_eq!(gm204.hal_index, 0x1b);
+        assert_eq!(gm204.mmu_version as u8, 1);
+        assert!(gm204.id.is_maxwell_gen2());
+        assert!(!gm204.id.is_pascal());
+
+        let gp102 = chip::profile_for_arch_impl(0x13, 0x02).expect("GP102 profile");
+        assert_eq!(gp102.id, chip::ChipId::Gp102);
+        assert_eq!(gp102.arch, 0x13);
+        assert_eq!(gp102.impl_id, 0x02);
+        assert_eq!(gp102.hal_index, 0x1e);
+        assert_eq!(gp102.mmu_version as u8, 2);
+        assert!(gp102.id.is_pascal());
+        assert!(!gp102.id.is_maxwell());
+
+        // Negative control: an (arch, impl) pair that is not in the table must
+        // resolve to nothing rather than silently fall back to another row.
+        assert!(chip::profile_for_arch_impl(0x12, 0x99).is_none());
+        assert!(chip::profile_for_arch_impl(0x13, 0x99).is_none());
+        assert!(chip::profile_for_arch_impl(0x00, 0x00).is_none());
+
+        // A row that does exist is still reachable, so the negative controls
+        // above are not passing because the lookup is broken.
+        assert_eq!(
+            chip::profile_for_arch_impl(0x11, 0x07).map(|p| p.id),
+            Some(chip::ChipId::Gm107)
+        );
+    }
+
+    /// `PMC_BOOT_0` and `PMC_BOOT_42` both carry `arch` in bits [28:24] and
+    /// `impl` in bits [23:20]. `profile_for_pmc_boot` must prefer a populated
+    /// `boot_42` word and fall back to `boot_0` when `boot_42` carries no
+    /// architecture field.
+    #[test]
+    fn pmc_boot_selection_prefers_boot42_and_falls_back_to_boot0() {
+        let boot0 = (0x12u32 << 24) | (0x04u32 << 20); // GM204
+        let boot42 = (0x13u32 << 24) | (0x02u32 << 20); // GP102
+
+        assert_eq!(
+            chip::profile_for_pmc_boot(boot0, 0).map(|p| p.id),
+            Some(chip::ChipId::Gm204)
+        );
+        assert_eq!(
+            chip::profile_for_pmc_boot(0, boot42).map(|p| p.id),
+            Some(chip::ChipId::Gp102)
+        );
+        // A populated boot_42 wins over boot_0.
+        assert_eq!(
+            chip::profile_for_pmc_boot(boot0, boot42).map(|p| p.id),
+            Some(chip::ChipId::Gp102)
+        );
+        // A boot_42 whose architecture field is zero counts as unpopulated.
+        let boot42_low = 0x04u32 << 20;
+        assert_eq!(
+            chip::profile_for_pmc_boot(boot0, boot42_low).map(|p| p.id),
+            Some(chip::ChipId::Gm204)
+        );
+        // Neither word populated resolves to nothing, not to a default row.
+        assert!(chip::profile_for_pmc_boot(0, 0).is_none());
+    }
+
     #[test]
     fn maxwell_mmu_v1_levels_pde_pte_walker_and_tlb_match_rea() {
         assert!(mmu_v1::is_version_supported(1));

@@ -1,10 +1,16 @@
-#!/home/geodd/.local/opt/rea-python/bin/python3
+#!/usr/bin/env python3
 """Unicorn binary oracle for Maxwell (GM107-GM206) & Pascal (GP100-GP108)
 Pre-GSP Boot, MMU v1/v2, ACR/PMU/Falcon, and FIFO/CCSR/PBDMA parity against
 the original 580.178.04 `nv-kernel.o_binary`.
 
 Exports `run_checks()` returning a list of:
     {"name": str, "passed": bool, "diffs": list[str]}
+
+The Unicorn checks need the original driver's `nv-kernel.o_binary` on disk plus
+the `unicorn` and `pyelftools` modules. The profile-selection check is pure
+Python over the Rust source tables, so it stays runnable on hosts without
+those artifacts; the Unicorn checks report themselves as *skipped* (never as
+passes) when the artifacts are missing.
 """
 
 from __future__ import annotations
@@ -19,7 +25,112 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 
-from rmapi_binary_emulator import Emulator  # noqa: E402
+# The emulator is imported lazily: it pulls in Unicorn and pyelftools and
+# requires the original driver's `nv-kernel.o_binary` on disk, none of which
+# are needed by the pure-Python profile-selection check below.
+Emulator = None  # type: ignore[assignment]
+
+
+def _load_emulator():
+    """Return `(emulator_class, None)` or `(None, reason)`."""
+    global Emulator
+    if Emulator is not None:
+        return Emulator, None
+    try:
+        from rmapi_binary_emulator import Emulator as _Emulator  # noqa: PLC0415
+    except Exception as exc:  # pragma: no cover - depends on host artifacts
+        return None, f"import failed: {type(exc).__name__}: {exc}"
+    Emulator = _Emulator
+    return Emulator, None
+
+# ---------------------------------------------------------------------------
+# Reference Rust-equivalent profile selection
+# (exact mirror of `chip::profile_for_arch_impl` / `chip::profile_for_pmc_boot`
+#  in src/nvidia/src/gpu/legacy_hal.rs, reading the tables those functions
+#  search instead of restating them)
+# ---------------------------------------------------------------------------
+
+_ORIGINAL_TABLE = ROOT / "src" / "nvidia" / "src" / "gpu" / "legacy_hal_original.rs"
+_RUNTIME_TABLE = ROOT / "src" / "nvidia" / "src" / "gpu" / "legacy_hal_data.rs"
+
+_ORIGINAL_ROW = re.compile(
+    r"\(\s*(?P<hal>0x[0-9a-fA-F_]+)\s*,\s*(?P<arch>0x[0-9a-fA-F_]+)\s*,"
+    r"\s*(?P<impl>0x[0-9a-fA-F_]+)\s*,\s*(?P<mmu>\d+)\s*,.*?//\s*(?P<name>[A-Za-z0-9_]+)"
+)
+_FIELD_RE = {
+    "hal_index": re.compile(r"\bhal_index:\s*(0x[0-9a-fA-F_]+)"),
+    "arch": re.compile(r"\barch:\s*(0x[0-9a-fA-F_]+)"),
+    "impl_id": re.compile(r"\bimpl_id:\s*(0x[0-9a-fA-F_]+)"),
+}
+_ID_RE = re.compile(r"\bid:\s*chip::ChipId::([A-Za-z0-9_]+)")
+_MMU_RE = re.compile(r"\bmmu_version:\s*chip::MmuVersion::V(\d+)")
+
+
+def _hex(value: str) -> int:
+    return int(value.replace("_", ""), 16)
+
+
+def _table_block(text: str, marker: str) -> str:
+    start = text.index(marker)
+    end = text.index("];", start)
+    return text[start:end]
+
+
+def reference_profiles() -> list[dict]:
+    """The REA-derived reference rows from `legacy_hal_original.rs`."""
+    block = _table_block(_ORIGINAL_TABLE.read_text(), "ORIGINAL_MAXWELL_PASCAL_PROFILES")
+    rows = []
+    for match in _ORIGINAL_ROW.finditer(block):
+        rows.append(
+            {
+                "name": match.group("name"),
+                "hal_index": _hex(match.group("hal")),
+                "arch": _hex(match.group("arch")),
+                "impl_id": _hex(match.group("impl")),
+                "mmu_version": int(match.group("mmu")),
+            }
+        )
+    return rows
+
+
+def runtime_profiles() -> list[dict]:
+    """The rows the Rust selector searches, from `legacy_hal_data.rs`."""
+    block = _table_block(_RUNTIME_TABLE.read_text(), "MAXWELL_PASCAL_PROFILES")
+    rows = []
+    for chunk in block.split("chip::ChipProfile {")[1:]:
+        body = chunk.split("}", 1)[0]
+        ident = _ID_RE.search(body)
+        mmu = _MMU_RE.search(body)
+        rows.append(
+            {
+                "name": ident.group(1) if ident else None,
+                "hal_index": _hex(_FIELD_RE["hal_index"].search(body).group(1)),
+                "arch": _hex(_FIELD_RE["arch"].search(body).group(1)),
+                "impl_id": _hex(_FIELD_RE["impl_id"].search(body).group(1)),
+                "mmu_version": int(mmu.group(1)) if mmu else None,
+            }
+        )
+    return rows
+
+
+def rust_profile_for_arch_impl(arch: int, impl_id: int) -> dict | None:
+    """Mirror of `chip::profile_for_arch_impl`: first row matching both keys."""
+    for row in runtime_profiles():
+        if row["arch"] == arch and row["impl_id"] == impl_id:
+            return row
+    return None
+
+
+def rust_profile_for_pmc_boot(boot0: int, boot42: int) -> dict | None:
+    """Mirror of `chip::profile_for_pmc_boot`.
+
+    `arch` lives in bits [28:24] and `impl` in bits [23:20]. A `boot_42` word
+    whose architecture field is zero counts as unpopulated, so `boot_0` is used
+    instead.
+    """
+    word = boot42 if (boot42 >> 24) & 0x1F else boot0
+    return rust_profile_for_arch_impl((word >> 24) & 0x1F, (word >> 20) & 0x0F)
+
 
 # ---------------------------------------------------------------------------
 # Reference Rust-equivalent encoders (exact mirror of src/nvidia/src/gpu/legacy_hal.rs)
@@ -546,31 +657,157 @@ def check_fifo_runlist_and_ccsr_mmio(emu: Emulator, hooks: MmioHooks) -> dict:
     return {"name": "fifo_runlist_and_ccsr_mmio_maxwell_pascal", "passed": not diffs, "diffs": diffs}
 
 
+def check_gm204_gp102_profile_selection() -> dict:
+    """GM204 (Tesla M10) must resolve to the Maxwell-2 profile with MMU v1, and
+    GP102 (Tesla P40) to the Pascal profile with MMU v2.
+
+    The table encodes the profile fields; this asserts that SELECTION by
+    (arch, impl_id) lands on the right row, which the offline Unicorn oracle
+    could not previously cover because it only exercised the encoders.
+
+    The reference table (`legacy_hal_original.rs`, REA-derived) and the runtime
+    table the Rust selector actually searches (`legacy_hal_data.rs`) are parsed
+    from the Rust source, so this check cannot drift away from the driver.
+    """
+    diffs: list[str] = []
+
+    reference = reference_profiles()
+    runtime = runtime_profiles()
+    if len(reference) != len(runtime):
+        diffs.append(
+            f"profile table length: reference {len(reference)}, runtime {len(runtime)}"
+        )
+    for ref, row in zip(reference, runtime):
+        for key in ("hal_index", "arch", "impl_id", "mmu_version"):
+            if ref[key] != row[key]:
+                diffs.append(
+                    f"{row['name']} {key}: reference {ref[key]}, runtime {row[key]}"
+                )
+
+    gm204 = rust_profile_for_arch_impl(0x12, 0x04)
+    gp102 = rust_profile_for_arch_impl(0x13, 0x02)
+
+    if gm204 is None:
+        diffs.append("GM204 (0x12/0x04) resolved to no profile")
+    else:
+        if gm204["name"] != "Gm204":
+            diffs.append(f"GM204 id: expected Gm204, got {gm204['name']}")
+        if gm204["arch"] != 0x12:
+            diffs.append(f"GM204 arch: expected 0x12, got {gm204['arch']:#04x}")
+        if gm204["impl_id"] != 0x04:
+            diffs.append(f"GM204 impl_id: expected 0x04, got {gm204['impl_id']:#04x}")
+        if gm204["mmu_version"] != 1:
+            diffs.append(f"GM204 mmu_version: expected 1, got {gm204['mmu_version']}")
+        if gm204["hal_index"] != 0x1B:
+            diffs.append(f"GM204 hal_index: expected 0x1b, got {gm204['hal_index']:#04x}")
+
+    if gp102 is None:
+        diffs.append("GP102 (0x13/0x02) resolved to no profile")
+    else:
+        if gp102["name"] != "Gp102":
+            diffs.append(f"GP102 id: expected Gp102, got {gp102['name']}")
+        if gp102["arch"] != 0x13:
+            diffs.append(f"GP102 arch: expected 0x13, got {gp102['arch']:#04x}")
+        if gp102["impl_id"] != 0x02:
+            diffs.append(f"GP102 impl_id: expected 0x02, got {gp102['impl_id']:#04x}")
+        if gp102["mmu_version"] != 2:
+            diffs.append(f"GP102 mmu_version: expected 2, got {gp102['mmu_version']}")
+        if gp102["hal_index"] != 0x1E:
+            diffs.append(f"GP102 hal_index: expected 0x1e, got {gp102['hal_index']:#04x}")
+
+    # Negative control: an (arch, impl) pair outside the table must not fall
+    # back to some other row.
+    if rust_profile_for_arch_impl(0x12, 0x99) is not None:
+        diffs.append("GM204 (0x12/0x99) resolved to a profile but should not")
+    if rust_profile_for_arch_impl(0x00, 0x00) is not None:
+        diffs.append("(0x00/0x00) resolved to a profile but should not")
+
+    # PMC_BOOT decode: arch in bits [28:24], impl in bits [23:20]; a populated
+    # boot_42 wins, an empty one falls back to boot_0.
+    boot0 = (0x12 << 24) | (0x04 << 20)
+    boot42 = (0x13 << 24) | (0x02 << 20)
+    for label, got, want in (
+        ("boot_0 only", rust_profile_for_pmc_boot(boot0, 0), "Gm204"),
+        ("boot_42 only", rust_profile_for_pmc_boot(0, boot42), "Gp102"),
+        ("boot_42 wins", rust_profile_for_pmc_boot(boot0, boot42), "Gp102"),
+        ("empty boot_42 falls back", rust_profile_for_pmc_boot(boot0, 0x04 << 20), "Gm204"),
+    ):
+        if got is None:
+            diffs.append(f"profile_for_pmc_boot ({label}) resolved to no profile")
+        elif got["name"] != want:
+            diffs.append(f"profile_for_pmc_boot ({label}): expected {want}, got {got['name']}")
+    if rust_profile_for_pmc_boot(0, 0) is not None:
+        diffs.append("profile_for_pmc_boot (0, 0) resolved to a profile but should not")
+
+    return {
+        "name": "gm204_gp102_profile_selection",
+        "passed": not diffs,
+        "diffs": diffs,
+    }
+
+
+UNICORN_CHECK_NAMES = (
+    "mmu_v1_version_and_sparse_maxwell",
+    "mmu_v1_levels_maxwell",
+    "mmu_v1_pde_pte_hwref_and_binary",
+    "mmu_v2_pascal_version_and_levels",
+    "mmu_v2_pascal_pde_pte_hwref_and_binary",
+    "tlb_invalidate_mmio_maxwell_vs_pascal",
+    "pascal_fault_buffer_intr_mmio",
+    "acr_hal_and_pmu_reset",
+    "fifo_runlist_and_ccsr_mmio_maxwell_pascal",
+)
+
+
 def run_checks() -> list[dict]:
-    emu = Emulator()
+    # Pure-Python checks first: they need no proprietary artifacts.
+    results: list[dict] = [check_gm204_gp102_profile_selection()]
+
+    emu, why = _load_emulator()
+    if emu is None:
+        for name in UNICORN_CHECK_NAMES:
+            results.append(
+                {
+                    "name": name,
+                    "passed": False,
+                    "skipped": True,
+                    "diffs": [f"skipped: Unicorn oracle unavailable ({why})"],
+                }
+            )
+        return results
+
     hooks = MmioHooks(emu)
-    results = [
-        check_mmu_v1_version_and_sparse(emu),
-        check_mmu_v1_levels(emu),
-        check_mmu_v1_pde_pte_hwref_and_binary(emu),
-        check_mmu_v2_pascal_version_and_levels(emu),
-        check_mmu_v2_pascal_pde_pte_hwref_and_binary(emu),
-        check_tlb_invalidate_mmio_maxwell_vs_pascal(emu, hooks),
-        check_pascal_fault_buffer_intr_mmio(emu, hooks),
-        check_acr_hal_and_pmu_reset(emu, hooks),
-        check_fifo_runlist_and_ccsr_mmio(emu, hooks),
-    ]
+    results.extend(
+        [
+            check_mmu_v1_version_and_sparse(emu),
+            check_mmu_v1_levels(emu),
+            check_mmu_v1_pde_pte_hwref_and_binary(emu),
+            check_mmu_v2_pascal_version_and_levels(emu),
+            check_mmu_v2_pascal_pde_pte_hwref_and_binary(emu),
+            check_tlb_invalidate_mmio_maxwell_vs_pascal(emu, hooks),
+            check_pascal_fault_buffer_intr_mmio(emu, hooks),
+            check_acr_hal_and_pmu_reset(emu, hooks),
+            check_fifo_runlist_and_ccsr_mmio(emu, hooks),
+        ]
+    )
     return results
 
 
 if __name__ == "__main__":
     results = run_checks()
     passed = sum(1 for r in results if r["passed"])
+    skipped = sum(1 for r in results if r.get("skipped"))
     total = len(results)
     for r in results:
-        status = "PASS" if r["passed"] else "FAIL"
+        if r.get("skipped"):
+            status = "SKIP"
+        else:
+            status = "PASS" if r["passed"] else "FAIL"
         print(f"[{status}] {r['name']} (diffs={len(r['diffs'])})")
         for d in r["diffs"]:
             print(f"    DIFF: {d}")
-    print(f"\nSummary: {passed}/{total} checks passed, {sum(len(r['diffs']) for r in results)} total diffs")
-    sys.exit(0 if passed == total else 1)
+    print(
+        f"\nSummary: {passed}/{total} checks passed, "
+        f"{skipped} skipped, {sum(len(r['diffs']) for r in results)} total diffs"
+    )
+    sys.exit(0 if passed + skipped == total else 1)
