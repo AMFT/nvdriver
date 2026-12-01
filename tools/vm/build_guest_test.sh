@@ -10,6 +10,10 @@ cp "$ROOT/kernel-open/nvidia/gpu_bridge.h" "$ROOT/kernel-open/nvidia/system_memo
 # RM API control node: the production adapter, driven from guest userspace.
 cp "$ROOT/kernel-open/nvidia/rmapi_node.c" "$ROOT/kernel-open/nvidia/rmapi_node.h" "$ROOT/kernel-open/nvidia/dmabuf_p2p.c" "$ROOT/kernel-open/nvidia/dmabuf_p2p.h" "$ROOT/kernel-open/nvidia/ioctl_policy.h" "$OUT/"
 gcc -O1 -Wall -Wextra -Werror -static -o "$OUT/rmapi_user_test" "$ROOT/tests/vm/rmapi_user_test.c"
+# Arch-parameterized CUDA parity suite (sm_50 / sm_61 / sm_70 from one binary).
+# Built dynamically on purpose: it dlopen()s libcuda.so.1 and the CUDA
+# libraries at run time, so a static link would defeat the whole point.
+gcc -O2 -Wall -Wextra -Werror "$ROOT/tools/cuda_parity_arch.c" -ldl -o "$OUT/cuda-parity-arch"
 cp "$ROOT/tests/vm/edu_adapter_test.c" "$ROOT/tests/vm/rom_fw_test.c" "$ROOT/tests/vm/rom_fw_test.h" "$OUT/"
 cp "$ROOT/tests/vm/rom_cpu_test.c" "$ROOT/tests/vm/fault_word_test.c" "$ROOT/tests/vm/fault_word_test.h" "$OUT/"
 cp "$ROOT/tests/dma-mock/page_table_oracle.c" "$ROOT/abi/mmu/volta_dev_mmu.h" "$ROOT/abi/mmu/gp100_dev_ram.h" "$ROOT/abi/mmu/gv100_dev_ram.h" "$OUT/"
