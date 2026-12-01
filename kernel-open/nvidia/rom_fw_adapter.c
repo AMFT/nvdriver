@@ -15,6 +15,7 @@
 #include "pci_adapter.h"
 #endif
 #include "rom_fw_adapter.h"
+#include "kernel_compat.h"
 #define ROM_FW_MAX_BYTES 0x80000UL
 struct rom_fw_descriptor {
     struct nv_rs_rom_fw_spec spec;
@@ -181,7 +182,7 @@ int nv_rs_rom_fw_allocate(struct nv_rs_rom_fw *c, u64 token)
     if (!d || d->page) { mutex_unlock(&c->lock); return -EINVAL; }
     if (nv_rs_pci_is_removed(c->pci)) { mutex_unlock(&c->lock); return -ENODEV; }
     d->order = get_order(max_t(u64, d->spec.bytes, c->alignment));
-    if (d->order >= MAX_ORDER) { mutex_unlock(&c->lock); return -ENOMEM; }
+    if (d->order >= NV_RS_MAX_ALLOC_ORDER) { mutex_unlock(&c->lock); return -ENOMEM; }
     d->allocated = PAGE_SIZE << d->order;
     d->page = alloc_pages(GFP_KERNEL | __GFP_ZERO, d->order);
     if (!d->page) { mutex_unlock(&c->lock); return -ENOMEM; }

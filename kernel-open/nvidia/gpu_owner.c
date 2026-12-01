@@ -17,6 +17,7 @@
 #include <linux/firmware.h>
 #include "pci_adapter.h"
 #include "gpu_owner.h"
+#include "kernel_compat.h"
 struct nv_rs_gpu_owner {
     struct nv_rs_pci *pci;
     void *gpu;
@@ -557,7 +558,7 @@ static int open_gpu(struct inode *inode, struct file *file)
 static const struct file_operations gpu_open_operations = {
     .owner = THIS_MODULE,
     .open = open_gpu,
-    .llseek = no_llseek,
+    NV_RS_LLSEEK_NONE
 };
 
 int nv_rs_gpu_owner_register_open(struct nv_rs_gpu_owner *owner)

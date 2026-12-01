@@ -17,6 +17,7 @@
 #include "gpu_owner.h"
 #include "rmapi_node.h"
 #include "uvm_node.h"
+#include "kernel_compat.h"
 
 #define NV_RS_UVM_MM_INITIALIZE 0x4b
 
@@ -324,7 +325,7 @@ static int nv_rs_uvm_mmap(struct file *file, struct vm_area_struct *vma)
         return -EBADFD;
     shared_rw = (vma->vm_flags & (VM_SHARED | VM_READ | VM_WRITE)) ==
                 (VM_SHARED | VM_READ | VM_WRITE);
-    vma->vm_flags |= VM_MIXEDMAP | VM_DONTEXPAND | VM_DONTCOPY;
+    NV_RS_VM_FLAGS_SET(vma, VM_MIXEDMAP | VM_DONTEXPAND | VM_DONTCOPY);
     vma->vm_ops = &nv_rs_uvm_vm_ops;
 
     if (mutex_lock_interruptible(&nv_rs_uvm_lock))
@@ -349,7 +350,7 @@ static const struct file_operations nv_rs_uvm_fops = {
 #ifdef CONFIG_COMPAT
     .compat_ioctl = nv_rs_uvm_compat_ioctl,
 #endif
-    .llseek = no_llseek,
+    NV_RS_LLSEEK_NONE
 };
 
 static struct miscdevice nv_rs_uvm_device = {

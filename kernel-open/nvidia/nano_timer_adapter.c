@@ -10,6 +10,7 @@
 #include <linux/spinlock.h>
 #include <linux/interrupt.h>
 #include "nano_timer_adapter.h"
+#include "kernel_compat.h"
 struct nv_rs_nano_timer {
     struct hrtimer timer;
     struct timer_list jiffy_timer;
@@ -38,7 +39,9 @@ static enum hrtimer_restart fire(struct hrtimer *timer)
 }
 static void fire_jiffy(struct timer_list *timer)
 {
-    struct nv_rs_nano_timer *owner=from_timer(owner,timer,jiffy_timer);
+    /* from_timer() was removed from the kernel; container_of() is the
+     * expansion it performed and works on every kernel version. */
+    struct nv_rs_nano_timer *owner=container_of(timer,struct nv_rs_nano_timer,jiffy_timer);
     owner->callback(owner->payload);
 }
 static int create(nv_rs_nano_callback callback,void *payload,
@@ -56,7 +59,7 @@ static int create(nv_rs_nano_callback callback,void *payload,
     owner->callback=callback;owner->payload=payload;
     owner->jiffy=jiffy;
     if(jiffy)timer_setup(&owner->jiffy_timer,fire_jiffy,0);
-    else {hrtimer_init(&owner->timer,CLOCK_MONOTONIC,HRTIMER_MODE_REL);owner->timer.function=fire;}
+    else {NV_RS_HRTIMER_SETUP(&owner->timer,fire,CLOCK_MONOTONIC,HRTIMER_MODE_REL);}
     *out=owner;return 0;
 }
 int nv_rs_nano_create(nv_rs_nano_callback callback,void *payload,struct nv_rs_nano_timer **out)

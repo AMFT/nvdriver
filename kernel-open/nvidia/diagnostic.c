@@ -18,6 +18,7 @@
 #include "event_work_adapter.h"
 #include "rmapi_node.h"
 #include "uvm_node.h"
+#include "kernel_compat.h"
 extern u32 nv_rs_protocol_version(void);
 extern u64 nv_rs_gpu_capabilities(void);
 extern int nv_rs_event_selftest(void);
@@ -183,7 +184,7 @@ static const struct file_operations nv_rs_operations = {
 #ifdef CONFIG_COMPAT
     .compat_ioctl = nv_rs_compat_ioctl,
 #endif
-    .llseek = no_llseek,
+    NV_RS_LLSEEK_NONE
 };
 static struct miscdevice nv_rs_control = {
     .minor = MISC_DYNAMIC_MINOR, .name = "nvidia-rsctl",

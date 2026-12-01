@@ -11,6 +11,7 @@
 #endif
 #include "pci_adapter.h"
 #include "irq_adapter.h"
+#include "kernel_compat.h"
 struct nv_rs_irq_vector { struct nv_rs_irq *owner; unsigned int index; int linux_irq; bool requested; };
 struct nv_rs_irq {
     struct nv_rs_pci *pci;
@@ -73,8 +74,17 @@ static int nv_rs_irq_alloc_cold(struct nv_rs_irq *owner, unsigned int allowed,
         if (result >= 0)
             return result;
     }
-    if (allowed & NV_RS_IRQ_INTX)
+    if (allowed & NV_RS_IRQ_INTX) {
+#if NV_RS_HAVE_PCI_IRQ_LEGACY
         return pci_alloc_irq_vectors(owner->pdev, 1, 1, PCI_IRQ_LEGACY);
+#else
+        /* Linux 6.12 removed INTx from the PCI core, so there is no legacy
+         * vector left to fall back to. Failing here is correct: the caller
+         * asked for INTx, and silently handing it an MSI-X vector would
+         * change the interrupt type out from under it. */
+        return -EIO;
+#endif
+    }
     return -EIO;
 }
 
@@ -110,7 +120,9 @@ static int nv_rs_irq_prepare_internal(struct nv_rs_pci *pci, unsigned int allowe
     }
     if (allowed & NV_RS_IRQ_MSIX) flags |= PCI_IRQ_MSIX;
     if (allowed & NV_RS_IRQ_MSI) flags |= PCI_IRQ_MSI;
+#if NV_RS_HAVE_PCI_IRQ_LEGACY
     if (allowed & NV_RS_IRQ_INTX) flags |= PCI_IRQ_LEGACY;
+#endif
     if (cold_pci)
         error = nv_rs_irq_alloc_cold(owner, allowed, max_vectors);
     else

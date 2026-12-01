@@ -17,7 +17,13 @@
 #include "dmabuf_p2p.h"
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 16, 0)
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
+/* From Linux 6.13 MODULE_IMPORT_NS() takes a string literal instead of a
+ * bare namespace token. */
+MODULE_IMPORT_NS("DMA_BUF");
+#else
 MODULE_IMPORT_NS(DMA_BUF);
+#endif
 #endif
 
 struct nv_rs_dmabuf_priv {
