@@ -14,7 +14,7 @@
   },
   "largest_conservative_function_stack_bytes": 1000,
   "object_sha256": "0d236a5dc08ccef0ab303b9bbf005c9e7891a0ae5467f975c9e00bdd202cf3e8",
-  "module_sha256": "ccf77b4e3d29ec37484319e475d213f8e1c459f19c46b5335b83da7ec4ce29eb",
+  "module_sha256": "24da7f9ffec60da5b59d4c9226236d4a5622504673c92b486a0bfb5e2f3d3248",
   "undefined_kernel_symbols": [
     "                 U acpi_evaluate_object",
     "                 U alloc_pages_noprof",
