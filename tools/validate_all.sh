@@ -20,6 +20,7 @@ step initramfs sh tools/vm/build_initramfs.sh
 step guest python3 tools/vm/run_guest.py
 step guest_iommu python3 tools/vm/run_guest.py --iommu
 step result_gate python3 tests/vm/test_result_gate.py
+step compat32 python3 tools/build_compat32_probe.py --node /dev/nvidia-rsctl --out target/compat32-rust-driver
 step live sudo -n python3 tools/run_live_control.py
 grep -h "test result" "$LOGS/test.log" | awk '{p+=$4; f+=$6} END{print "tests passed",p,"failed",f}'
 modinfo -F vermagic kernel-open/nvidia_rs.ko

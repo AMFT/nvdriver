@@ -20,7 +20,20 @@
 #include "system_memory_bridge.h"
 #include "rom_fw_test.h"
 #include "fault_word_test.h"
+/*
+ * asm/unaligned.h was folded into the generic linux/unaligned.h and dropped
+ * from the x86 tree, so the arch header is gone on newer kernels. Pick
+ * whichever the running kernel actually provides.
+ */
+#if defined(__has_include)
+#if __has_include(<linux/unaligned.h>)
+#include <linux/unaligned.h>
+#else
 #include <asm/unaligned.h>
+#endif
+#else
+#include <asm/unaligned.h>
+#endif
 extern size_t vm_rust_backing_size(void);
 extern size_t vm_rust_backing_align(void);
 extern int vm_rust_backing(struct nv_rs_pci *, void *, size_t);

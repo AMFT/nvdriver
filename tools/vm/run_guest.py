@@ -1,9 +1,30 @@
 #!/usr/bin/env python3
 from pathlib import Path
-import subprocess,json,hashlib,re,argparse
+import subprocess,json,hashlib,re,argparse,os,getpass,grp
 from guest_results import validate_guest_results
 parser=argparse.ArgumentParser();parser.add_argument("--iommu",action="store_true");options=parser.parse_args()
-R=Path(__file__).resolve().parents[2];O=R/'target/vm';args=['sudo','-n','-u','geodd','-g','kvm','qemu-system-x86_64','-machine','q35,accel=kvm','-cpu','host','-m','512','-smp','2','-nodefaults','-display','none','-serial','stdio','-monitor','none','-no-reboot','-nic','none','-device','edu,addr=01.0,dma_mask=4294967295','-kernel',str(O/'vmlinuz'),'-initrd',str(O/'initramfs.cpio.gz'),'-append','console=ttyS0 rdinit=/init panic=-1 nokaslr']
+def qemu_prefix():
+    """Privilege prefix for QEMU, which needs /dev/kvm.
+
+    On a workstation the guest runs as the invoking user in the group that
+    owns /dev/kvm, which is what the passwordless sudo call was for. On a root
+    host (the T620) no sudo is needed at all. Override with QEMU_USER and
+    QEMU_GROUP.
+    """
+    user=os.environ.get('QEMU_USER') or os.environ.get('SUDO_USER')
+    if not user:
+        try: user=getpass.getuser()
+        except Exception: user='root'
+    if os.geteuid()==0 and user=='root': return []
+    group=os.environ.get('QEMU_GROUP')
+    if not group:
+        try: group=grp.getgrgid(os.stat('/dev/kvm').st_gid).gr_name
+        except OSError: group='kvm'
+    return ['sudo','-n','-u',user,'-g',group]
+# 1 GiB of guest RAM: the host kernel reserves a large slice for itself, and the
+# RM API userspace test allocates enough that a 512 MiB guest runs the kernel
+# out of memory part way through it.
+R=Path(__file__).resolve().parents[2];O=R/'target/vm';args=qemu_prefix()+['qemu-system-x86_64','-machine','q35,accel=kvm','-cpu','host','-m','1024','-smp','2','-nodefaults','-display','none','-serial','stdio','-monitor','none','-no-reboot','-nic','none','-device','edu,addr=01.0,dma_mask=4294967295','-kernel',str(O/'vmlinuz'),'-initrd',str(O/'initramfs.cpio.gz'),'-append','console=ttyS0 rdinit=/init panic=-1 nokaslr']
 if options.iommu:
  args[args.index('-append')+1]+=' intel_iommu=on iommu.strict=1'
  args+=['-device','intel-iommu,intremap=off,caching-mode=on']

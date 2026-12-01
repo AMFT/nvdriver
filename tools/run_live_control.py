@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """Load only the isolated empty-target control module and record actual exits."""
 from pathlib import Path
-import subprocess,json,hashlib,os
+import subprocess,json,hashlib,os,sys
 R=Path(__file__).resolve().parent.parent
 if os.geteuid()!=0:raise SystemExit('Run with sudo; test node is root-only')
 module=R/'kernel-open/nvidia_rs.ko';module_sys=Path('/sys/module/nvidia_rs')
 if module_sys.exists():raise SystemExit('Refusing to replace an already loaded module')
+compat32=R/'target/compat32-rust-driver'
+if not compat32.exists():
+    # The 32-bit control client is part of what this step exercises; build it
+    # here so the script stands on its own instead of depending on a prior step.
+    subprocess.run([sys.executable,str(R/'tools/build_compat32_probe.py'),'--node','/dev/nvidia-rsctl','--out',str(compat32)],check=True)
 def bindings():
  d={}
  for f in Path('/sys/bus/pci/devices').iterdir():

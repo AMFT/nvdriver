@@ -5,6 +5,17 @@ OUT="$ROOT/target/vm"
 FS="$OUT/root"
 mkdir -p "$FS/bin" "$FS/dev" "$FS/proc" "$FS/sys" "$FS/tmp"
 cp /usr/bin/busybox "$FS/bin/busybox"
+# A dynamically linked busybox needs its ELF interpreter and shared libraries
+# inside the initramfs. Without them the kernel cannot exec /init and reports
+# "Failed to execute /init (error -2)", because a missing interpreter is
+# reported as ENOENT just like a missing script.
+if readelf -l "$FS/bin/busybox" 2>/dev/null | grep -q 'Requesting program interpreter'; then
+    ldd "$FS/bin/busybox" 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i ~ /^\//) print $i}' | sort -u | while read -r lib; do
+        [ -e "$lib" ] || continue
+        mkdir -p "$FS$(dirname "$lib")"
+        cp -L "$lib" "$FS$lib"
+    done
+fi
 cp "$ROOT/target/vm-module/nv_rs_edu_test.ko" "$FS/test.ko"
 cp "$ROOT/target/vm-module/rmapi_user_test" "$FS/rmapi_test"
 sudo -n cat "/boot/vmlinuz-$(uname -r)" > "$OUT/vmlinuz"
