@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
-"""Disposable VFIO QEMU/KVM VM runner for testing nvidia_rs.ko on a real physical Tesla V100.
+"""Disposable VFIO QEMU/KVM VM runner for testing nvidia_rs.ko on a real physical GPU.
 
-Passes a single IOMMU-isolated V100 (default 0000:b3:00.0) into a lightweight QEMU/KVM VM
-running the exact host kernel (5.15.0-204-generic) + 9p mounts of /usr and the repo, loads
-kernel-open/nvidia_rs.ko inside the VM, runs cuda-parity-suite (or any custom command), and
-powers off the VM.
+Passes one or more IOMMU-isolated GPUs into a lightweight QEMU/KVM VM running
+the exact running host kernel plus 9p mounts of /usr and the repo, loads
+kernel-open/nvidia_rs.ko (or the stock nvidia.ko) inside the VM, runs a CUDA
+workload, and powers the VM off.
+
+The runner is architecture-agnostic. Nothing about the original test host is
+hardcoded: the guest kernel is the running one, its kernel-module paths are
+resolved with modinfo, the GPUs' PCI BDFs come from the caller, and the PTX
+target for the workload is detected from the GPU's compute capability. The
+original host was a 5.15-era machine with a single Tesla V100 at 0000:b3:00.0;
+the T620 is a Proxmox host on kernel 7.0 with ten Maxwell and Pascal cards.
 
 If nvidia_rs.ko oopses, deadlocks, or panics inside the VM, only the disposable VM exits (~3s);
 the host kernel stays 100% untainted and never needs a reboot.
@@ -28,13 +35,66 @@ INITRAMFS = OUT / "initramfs.cpio.gz"
 LOG_OUT = ROOT / "reports/vfio-guest-serial.log"
 REPORT_OUT = ROOT / "reports/vfio-guest-result.json"
 
-KMODS_ORDER = [
-    ("netfs", "kernel/fs/netfs/netfs.ko"),
-    ("fscache", "kernel/fs/fscache/fscache.ko"),
-    ("9pnet", "kernel/net/9p/9pnet.ko"),
-    ("9pnet_virtio", "kernel/net/9p/9pnet_virtio.ko"),
-    ("9p", "kernel/fs/9p/9p.ko"),
-]
+# Kernel modules the guest needs for its 9p mounts, in load order.
+#
+# Their paths move between kernel trees, fscache was removed in Linux 6.1, and
+# several of them are built into the kernel rather than built as modules, so
+# they are resolved with modinfo against the running kernel rather than being
+# hardcoded to one tree's layout.
+GUEST_MODULES = ("netfs", "fscache", "9pnet", "9pnet_virtio", "9p")
+
+
+def sudo_prefix() -> str:
+    """Privilege-escalation prefix for host commands.
+
+    On a Proxmox host this script normally runs as root and needs no sudo at
+    all; on the original build host it ran as an ordinary user and needed
+    passwordless sudo. Dropping sudo when it is not needed also keeps a
+    password prompt out of a scripted run.
+    """
+    return "" if os.geteuid() == 0 else "sudo -n "
+
+
+def resolve_guest_modules(kver: str) -> list[tuple[str, Path]]:
+    """Resolve the guest's 9p kernel modules for the running kernel.
+
+    A module that is built in, or that no longer exists in this kernel, is
+    skipped with a note rather than treated as a fatal error: the guest
+    simply does not need it.
+    """
+    resolved: list[tuple[str, Path]] = []
+    for name in GUEST_MODULES:
+        probe = subprocess.run(
+            ["modinfo", "-k", kver, "-n", name], capture_output=True, text=True
+        )
+        if probe.returncode != 0 or not probe.stdout.strip():
+            print(f"note: guest module {name} is built in or absent for {kver}; skipping")
+            continue
+        path = Path(probe.stdout.strip().splitlines()[0])
+        if not path.exists():
+            print(f"note: guest module {name} resolved to {path}, which does not exist; skipping")
+            continue
+        resolved.append((name, path))
+    return resolved
+
+
+def detect_sm_target(bdf: str) -> str | None:
+    """Ask the repository's CUDA selector which PTX target this GPU needs.
+
+    Returns None when the selector cannot answer, which leaves the caller to
+    require an explicit --sm-target rather than guessing one.
+    """
+    selector = ROOT / "tools" / "cuda_sm_selector.py"
+    if not selector.exists():
+        return None
+    probe = subprocess.run(
+        [sys.executable, str(selector), "--bdf", bdf],
+        capture_output=True,
+        text=True,
+    )
+    if probe.returncode != 0:
+        return None
+    return probe.stdout.strip() or None
 
 
 def sh(cmd: str, check: bool = True, timeout: int = 60) -> subprocess.CompletedProcess:
@@ -54,10 +114,10 @@ def ensure_vfio_bound(bdf: str) -> None:
         drv = drv_link.resolve().name
         if drv == "vfio-pci":
             return
-        sh(f"echo {bdf} | sudo tee /sys/bus/pci/drivers/{drv}/unbind >/dev/null")
+        sh(f"echo {bdf} | {sudo_prefix()}tee /sys/bus/pci/drivers/{drv}/unbind >/dev/null")
 
-    sh(f"echo vfio-pci | sudo tee /sys/bus/pci/devices/{bdf}/driver_override >/dev/null")
-    sh(f"echo {bdf} | sudo tee /sys/bus/pci/drivers/vfio-pci/bind >/dev/null")
+    sh(f"echo vfio-pci | {sudo_prefix()}tee /sys/bus/pci/devices/{bdf}/driver_override >/dev/null")
+    sh(f"echo {bdf} | {sudo_prefix()}tee /sys/bus/pci/drivers/vfio-pci/bind >/dev/null")
 
 
 def build_initramfs(guest_cmd: str, extra_modparams: str, driver: str, out_dir: Path, initramfs_path: Path) -> None:
@@ -73,22 +133,27 @@ def build_initramfs(guest_cmd: str, extra_modparams: str, driver: str, out_dir: 
     shutil.copy2("/etc/ld.so.cache", fs / "etc/ld.so.cache")
 
     kver = os.uname().release
-    kbase = Path(f"/lib/modules/{kver}")
-    for _, rel in KMODS_ORDER:
-        src = kbase / rel
-        if not src.exists():
-            raise FileNotFoundError(f"Missing host kernel module: {src}")
-        shutil.copy2(src, fs / "kmods" / src.name)
+    guest_modules = resolve_guest_modules(kver)
+    if not guest_modules:
+        raise RuntimeError(
+            f"none of the 9p guest modules ({', '.join(GUEST_MODULES)}) could be "
+            f"resolved for kernel {kver}; the guest cannot mount /usr and the repo"
+        )
+    for name, src in guest_modules:
+        shutil.copy2(src, fs / "kmods" / f"{name}.ko")
 
     if not VMLINUZ.exists():
         VMLINUZ.parent.mkdir(parents=True, exist_ok=True)
-        sh(f"sudo -n cat /boot/vmlinuz-{kver} > {VMLINUZ}")
+        sh(f"{sudo_prefix()}cat /boot/vmlinuz-{kver} > {VMLINUZ}")
 
     if driver == "stock":
         load_block = f"""
 STOCK_DIR="/usr/lib/modules/{kver}/updates/dkms"
 [ -f "$STOCK_DIR/nvidia.ko" ] || STOCK_DIR="/repo/target/stock-580-kmods"
-insmod /usr/lib/modules/{kver}/kernel/drivers/gpu/drm/drm.ko && \\
+# drm.ko is built into many modern kernels; load it only when it is a module.
+if [ -f /usr/lib/modules/{kver}/kernel/drivers/gpu/drm/drm.ko ]; then
+    insmod /usr/lib/modules/{kver}/kernel/drivers/gpu/drm/drm.ko
+fi
 insmod "$STOCK_DIR/nvidia.ko" {extra_modparams} && \\
 insmod "$STOCK_DIR/nvidia-uvm.ko" && \\
 echo "NV_RS_VFIO_INSMOD_OK $GPU_BDFS stock" || {{ echo "NV_RS_VFIO_INSMOD_FAIL $GPU_BDFS stock"; dmesg | tail -n 40; poweroff -f; }}
@@ -153,6 +218,7 @@ else
 fi
 """
 
+    insmod_lines = "\n".join(f"insmod /kmods/{name}.ko" for name, _ in guest_modules)
     init_script = f"""#!/bin/busybox sh
 /bin/busybox --install -s /bin
 mount -t proc proc /proc
@@ -164,11 +230,7 @@ mount -t tmpfs -o mode=1777 tmpfs /dev/shm
 mount -t tmpfs tmpfs /tmp
 
 echo "NV_RS_VFIO_BOOT_OK"
-insmod /kmods/netfs.ko
-insmod /kmods/fscache.ko
-insmod /kmods/9pnet.ko
-insmod /kmods/9pnet_virtio.ko
-insmod /kmods/9p.ko
+{insmod_lines}
 
 mount -t 9p -o trans=virtio,version=9p2000.L,ro,msize=1048576 hostusr /usr
 mount -t 9p -o trans=virtio,version=9p2000.L,msize=1048576 repo /repo
@@ -219,23 +281,50 @@ poweroff -f
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Run nvidia_rs.ko or stock nvidia.ko on one or more VFIO-passed V100s inside a disposable QEMU/KVM VM")
+    ap = argparse.ArgumentParser(description="Run nvidia_rs.ko or stock nvidia.ko on one or more VFIO-passed GPUs inside a disposable QEMU/KVM VM")
     ap.add_argument(
         "--bdf",
         action="append",
         default=None,
-        help="Host PCI BDF to pass through (may be repeated; default: 0000:b3:00.0)",
+        required=True,
+        help="Host PCI BDF to pass through (may be repeated). Required: no GPU is assumed.",
     )
     ap.add_argument("--driver", choices=("rust", "stock"), default="rust", help="Driver to load inside the VM")
     ap.add_argument("--timeout", type=int, default=90, help="QEMU wall-clock timeout in seconds")
     ap.add_argument("--modparams", default="", help="Extra kernel module parameters")
     ap.add_argument(
+        "--sm-target",
+        default=None,
+        help="PTX target for the guest workload (default: detected from the first BDF via tools/cuda_sm_selector.py)",
+    )
+    ap.add_argument(
         "--cmd",
-        default='/repo/target/hardware-hello/cuda-parity-suite /repo/target/hardware-hello/native_hello.sm70.cubin "$GPU_BDF"',
-        help="Command to execute inside the guest VM ($GPU_BDF is the first GPU BDF, $GPU_BDFS is comma-separated)",
+        default=None,
+        help=(
+            "Command to execute inside the guest VM ($GPU_BDF is the first GPU BDF, "
+            "$GPU_BDFS is comma-separated). Default: the arch-parameterized parity "
+            "suite against native_hello.<sm>.cubin for the detected --sm-target."
+        ),
     )
     args = ap.parse_args()
-    bdfs = args.bdf if args.bdf else ["0000:b3:00.0"]
+    bdfs = args.bdf
+
+    sm_target = args.sm_target or detect_sm_target(bdfs[0])
+    if sm_target is None and args.cmd is None:
+        print(
+            f"ABORT: could not detect the PTX target for {bdfs[0]}; "
+            "pass --sm-target or --cmd explicitly"
+        )
+        return 1
+    if args.cmd is None:
+        # The repository's cubins are named native_hello.sm70.cubin, without the
+        # underscore the PTX target itself uses.
+        sm_slug = sm_target.replace("sm_", "sm")
+        args.cmd = (
+            "/repo/target/vm-module/cuda-parity-arch "
+            f"/repo/target/hardware-hello/native_hello.{sm_slug}.cubin "
+            f'"$GPU_BDF" {sm_target}'
+        )
 
     taint = int(Path("/proc/sys/kernel/tainted").read_text().strip())
     if taint & 128:
@@ -256,7 +345,8 @@ def main() -> int:
     hole64_gb = max(64, 64 * len(bdfs))
     ram_mb = max(4096, 2048 * len(bdfs))
     qemu_cmd = [
-        "sudo", "-n", "qemu-system-x86_64",
+        *sudo_prefix().split(),
+        "qemu-system-x86_64",
         "-machine", "q35,accel=kvm",
         "-cpu", "host,host-phys-bits=on",
         "-m", str(ram_mb),
@@ -336,6 +426,8 @@ def main() -> int:
         "bdf": bdfs[0] if len(bdfs) == 1 else ",".join(bdfs),
         "bdfs": bdfs,
         "driver": args.driver,
+        "sm_target": sm_target,
+        "guest_cmd": args.cmd,
         "elapsed_ms": elapsed_ms,
         "timed_out": timed_out,
         "qemu_rc": rc,
