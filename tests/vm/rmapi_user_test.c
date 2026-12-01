@@ -41,11 +41,14 @@ static int control(int fd, uint32_t client, uint32_t object, uint32_t cmd, void 
     *status = c.status;
     return r;
 }
+/* The handle the last successful allocation received. */
+static uint32_t made_handle;
 static uint32_t make(int fd, uint32_t client, uint32_t parent, uint32_t handle, uint32_t klass, void *params)
 {
     struct nvos64 a = { client, parent, handle, klass, (uint64_t)(uintptr_t)params, 0, 0, 0, 0xdddddddd, 0 };
     if (ioctl(fd, ESC(0x2b, sizeof a), &a) != 0)
         return 0xffffffff;
+    made_handle = a.object;
     return a.status;
 }
 /* NV_ESC_RM_MAP_MEMORY of [offset, offset + length) with the mapping context on `target`. */
@@ -315,7 +318,12 @@ int main(void)
     CHECK(make(fd, client, hdev, hbin, 0x2081, NULL) == 0x36);
     CHECK(make(fd, client, hsub, hbin, 0x2081, NULL) == 0);
     CHECK(make(fd, client, client, hcc, 0xcb33, NULL) == 0);
-    CHECK(make(fd, client, hsub, 0, 0x208f, NULL) == 0x56);
+    /* SubdeviceDiag (0x208f) has a constructor: the object is built on the subdevice,
+     * so its 0x208fxxxx control handlers become reachable. It answered NOT_SUPPORTED
+     * while the class had no constructor; the object is freed again right here. */
+    CHECK(make(fd, client, hsub, 0, 0x208f, NULL) == 0);
+    f.root = client; f.parent = 0; f.object = made_handle; f.status = 0xdddddddd;
+    CHECK(ioctl(fd, ESC(0x29, sizeof f), &f) == 0 && f.status == 0);
     CHECK(make(fd, client, hsub, 0x5c000027, 0x90e7, NULL) == 0);
     CHECK(make(fd, client, hsub, 0x5c000028, 0xc361, NULL) == 0);
     CHECK(make(fd, client, hsub, 0x5c000029, 0x90e6, NULL) == 0);

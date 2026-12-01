@@ -35,12 +35,12 @@
       440
     ],
     [
-      "nv_rs_codegen_audit::wpr_shadow::audit::gather",
-      424
-    ],
-    [
       "<nv_rs_core::mmu::engine_cache::EngineCache<22>>::discover::<nv_rs_codegen_audit::gpu::LockedGpuRegisters>",
       392
+    ],
+    [
+      "nv_rs_codegen_audit::wpr_shadow::audit::gather",
+      328
     ],
     [
       "nv_rs_codegen_audit::native_program::qmd",
@@ -67,11 +67,11 @@
       280
     ],
     [
-      "<nv_rs_codegen_audit::small_vm::SmallVm>::create_instance",
+      "<nv_rs_core::mmu::arena_tables::Tree<nv_rs_codegen_audit::bar2_tables::LinuxPool>>::allocate_node",
       264
     ],
     [
-      "<nv_rs_core::mmu::arena_tables::Tree<nv_rs_codegen_audit::bar2_tables::LinuxPool>>::allocate_node",
+      "<nv_rs_codegen_audit::small_vm::SmallVm>::create_instance",
       264
     ],
     [
@@ -91,8 +91,9 @@
       216
     ]
   ],
-  "object_sha256": "6b257bc081d20fe581c3c6b0a7f4692d7cd80c0c2d4ac6799a12fb6825364087",
+  "object_sha256": "22b548afa962ffee3ee3a5abd8f908f8d5715abb73e19308dbe716f3ca82e23b",
   "undefined_symbols": [
+    "                 U nv_rs_ada_tensor_unlock_log",
     "                 U nv_rs_bringup_bar1",
     "                 U nv_rs_bringup_level",
     "                 U nv_rs_bringup_note",
@@ -103,6 +104,7 @@
     "                 U nv_rs_clock_system_time",
     "                 U nv_rs_clock_tick_resolution_ns",
     "                 U nv_rs_copy_owned",
+    "                 U nv_rs_disable_ecc",
     "                 U nv_rs_dma_allocate",
     "                 U nv_rs_dma_context_close",
     "                 U nv_rs_dma_context_create",
@@ -116,6 +118,7 @@
     "                 U nv_rs_dma_sync_device",
     "                 U nv_rs_dma_unmap",
     "                 U nv_rs_dma_write",
+    "                 U nv_rs_dyn_bar1_p2p",
     "                 U nv_rs_firmware_release",
     "                 U nv_rs_firmware_request",
     "                 U nv_rs_gpu_module_get",
@@ -125,6 +128,8 @@
     "                 U nv_rs_hardware_inventory",
     "                 U nv_rs_hardware_inventory_firmware",
     "                 U nv_rs_hardware_inventory_log",
+    "                 U nv_rs_hbm_clock_log",
+    "                 U nv_rs_hwmon_update",
     "                 U nv_rs_irq_arm",
     "                 U nv_rs_irq_bind",
     "                 U nv_rs_irq_close",
@@ -133,9 +138,14 @@
     "                 U nv_rs_irq_quiesce",
     "                 U nv_rs_irq_register_cold_pci",
     "                 U nv_rs_live_pci_irq",
+    "                 U nv_rs_nvlink_boot_log",
+    "                 U nv_rs_nvlink_enabled",
+    "                 U nv_rs_nvlink_hshub_log",
+    "                 U nv_rs_nvlink_link_log",
     "                 U nv_rs_os_busy_ms",
     "                 U nv_rs_os_busy_us",
     "                 U nv_rs_os_context",
+    "                 U nv_rs_p0_boost_log",
     "                 U nv_rs_pci_bar0_info",
     "                 U nv_rs_pci_bar1_bytes",
     "                 U nv_rs_pci_bar1_map",
@@ -166,6 +176,7 @@
     "                 U nv_rs_pci_timer_irq_unlock",
     "                 U nv_rs_pci_write32",
     "                 U nv_rs_pci_write32_irq",
+    "                 U nv_rs_pmgr_power_log",
     "                 U nv_rs_registry_close",
     "                 U nv_rs_registry_msi_options",
     "                 U nv_rs_registry_open",
@@ -193,8 +204,11 @@
     "                 U nv_rs_rm_api_unlock",
     "                 U nv_rs_runtime_engines",
     "                 U nv_rs_runtime_gr_reset_complete",
+    "                 U nv_rs_runtime_hshub_complete",
+    "                 U nv_rs_runtime_hshub_get_args",
     "                 U nv_rs_runtime_park_wait",
     "                 U nv_rs_runtime_request_gr_reset",
+    "                 U nv_rs_runtime_request_hshub_update",
     "                 U nv_rs_software_manager_lock",
     "                 U nv_rs_software_manager_unlock",
     "                 U nv_rs_thread_cpu_id_limit",
@@ -209,6 +223,8 @@
     "                 U nv_rs_thread_task_get",
     "                 U nv_rs_thread_task_put",
     "                 U nv_rs_thread_unlock",
+    "                 U nv_rs_unlock_ada_tensor",
+    "                 U nv_rs_unpriv_profiling",
     "                 U nv_rs_uvm_alloc_fault_ring",
     "                 U nv_rs_uvm_alloc_pt_page",
     "                 U nv_rs_uvm_cpu_to_phys",
@@ -220,7 +236,11 @@
     "                 U nv_rs_uvm_kvfree",
     "                 U nv_rs_uvm_kvzalloc",
     "                 U nv_rs_uvm_write32",
-    "                 U nv_rs_uvm_write64"
+    "                 U nv_rs_uvm_write64",
+    "                 U nv_rs_v100_hbm_ndiv",
+    "                 U nv_rs_v100_p0_gpc_ndiv",
+    "                 U nv_rs_v100_p0_volt_uv",
+    "                 U nv_rs_volt_scale_log"
   ],
   "scope": "Compile-only retained production SmallVm prepare/freeze/close and native payload composition/writers plus VRAM owner methods firmware unpack/close, and native WPR policy/gather and selected LSF image construction/headers/boot descriptors and concrete shared BAR2 prepare/close/freeze/bind/retire/reference/insert/remove and its actual fault prepare/default/close/retire, and actual canonical timeout field reads/commits and named DWORD base/complete registry composition and cold PCI IRQ policy and GV100 stall programming/routing and engine discovery, with utils.mk production flags and no guest memcpy/memset threshold overrides. Conservative per-function frame accounting is not a complete call-chain stack proof. This object must never be loaded or executed.",
   "required_entrypoints": [

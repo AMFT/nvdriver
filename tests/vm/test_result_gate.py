@@ -48,7 +48,7 @@ class ResultGate(unittest.TestCase):
                                     serial + "\nBUG: scheduling while atomic\n",
                                     serial + "\nuse-after-free\n",
                                     serial.replace("NV_RS_VM_RMAPI_PASS", "missing", 1),
-                                    serial.replace('NV_RS_VM_RMAPI_PASS {"checks":457', 'NV_RS_VM_RMAPI_PASS {"checks":456', 1),
+                                    serial.replace('NV_RS_VM_RMAPI_PASS {"checks":458', 'NV_RS_VM_RMAPI_PASS {"checks":457', 1),
                                     serial + "\nNV_RS_VM_RMAPI_FAIL line 1 errno 0\n"):
                 self.assertTrue(validate_guest_results(results, modified_serial, iommu))
             self.assertTrue(validate_guest_results(results[:1], serial, iommu))

@@ -57,19 +57,19 @@
 #endif
 
 /*
- * Linux 6.12 removed legacy INTx interrupt support from the PCI core
- * ("PCI/PCIe: Remove INTx support"), and with it the PCI_IRQ_LEGACY
- * constant that named the legacy vector type. MSI and MSI-X remain.
+ * Linux 6.8 renamed the PCI IRQ type flag PCI_IRQ_LEGACY to PCI_IRQ_INTX
+ * ("PCI: Rename PCI_IRQ_LEGACY to PCI_IRQ_INTX"), keeping the old name as a
+ * deprecated alias for one release; the alias was dropped in 6.10. The
+ * semantics did not change: PCI_IRQ_INTX still means "allow INTx interrupts,
+ * if and only if min_vecs == 1", and INTx is still fully supported.
  *
- * PCI_IRQ_INTX survives as a hint, but the core no longer honours it: a
- * request that would have selected a legacy vector now selects MSI-X. Code
- * that offers INTx as a distinct fallback must therefore refuse it outright
- * on 6.12 and later rather than silently get a different interrupt type.
+ * NV_RS_PCI_IRQ_INTX therefore selects the spelling that the running kernel
+ * provides. The value is identical either way (1 << 0).
  */
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
-#define NV_RS_HAVE_PCI_IRQ_LEGACY 0
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 8, 0)
+#define NV_RS_PCI_IRQ_INTX PCI_IRQ_INTX
 #else
-#define NV_RS_HAVE_PCI_IRQ_LEGACY 1
+#define NV_RS_PCI_IRQ_INTX PCI_IRQ_LEGACY
 #endif
 
 /*

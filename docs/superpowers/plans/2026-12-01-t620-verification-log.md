@@ -459,3 +459,94 @@ The default guest command resolves to:
 `nvidia` driver from it, which is a Stage 1 action governed by the plan's
 preflight and abort rules, not a preparation step. The stock driver remains
 bound to all ten GPUs.
+
+## 12. Task 3 and the kernel-7.0 validation gate `[T]`
+
+### 12.1 Task 3 — profile selection for the two chips the T620 carries
+
+`profile_for_arch_impl` already existed and was public (`src/nvidia/src/gpu/legacy_hal.rs:183`);
+what was missing was proof that the *selection* lands on the right row, and an offline check
+that does not need the original driver's binary.
+
+- Rust assertions added to `src/nvidia/src/gpu/legacy_hal.rs`:
+  `gm204_gp102_profile_selection_matches_rea_table` and
+  `pmc_boot_selection_prefers_boot42_and_falls_back_to_boot0`. They cover the GM204 row
+  (arch `0x12`, impl `0x04`, HAL `0x1b`, MMU v1), the GP102 row (arch `0x13`, impl `0x02`,
+  HAL `0x1e`, MMU v2), negative controls for pairs outside the table, and the
+  `PMC_BOOT_0` / `PMC_BOOT_42` decode rules.
+- `tools/oracle_maxwell_pascal.py` gained `check_gm204_gp102_profile_selection`, which parses
+  the REA reference table (`legacy_hal_original.rs`) and the runtime table the Rust selector
+  searches (`legacy_hal_data.rs`) out of the Rust source, checks that they agree row for row,
+  and then mirrors the Rust selection on them.
+- The Unicorn emulator is now imported lazily. The nine Unicorn checks need
+  `nv-kernel.o_binary` plus the `unicorn` and `pyelftools` modules; on a host without them
+  they report themselves as **skipped**, never as passes. The profile check is pure Python
+  and runs anywhere.
+- `tools/test_maxwell_pascal_profile.py`: 18 hermetic tests, including a negative control
+  that corrupts the parsed table and requires the check to fail.
+- `tools/validate_all.sh` now runs `tools/test_cuda_sm_selector.py` (15 tests, added in
+  Task 1 but never gated) and `tools/test_maxwell_pascal_profile.py`. The gate is 33 steps.
+
+### 12.2 The first full gate run on the T620: 7 steps failed
+
+`sh tools/validate_all.sh` on the T620 against the pushed tree `1b7a39e`:
+`fmt`, `clippy`, `test`, `modules`, `audit` and `native_codegen` passed and the module digest
+was unchanged (`ccf77b4e…`), but `test_device_software`, `test_timeout_runtime`,
+`test_native_compute`, `guest_build`, `initramfs`, `guest`, `guest_iommu`, `result_gate` and
+`live` failed. Every failure was environmental or a stale artifact, not a driver defect:
+
+| Step | Cause | Fix |
+|---|---|---|
+| `test_device_software` | `tests/dma-mock/linux/types.h` shadows the UAPI `<linux/types.h>` on the test include path; glibc's `<pthread.h>` → `<sched.h>` → `<linux/sched/types.h>` expects the `__u32` family | The mock now provides the UAPI `__u*` / `__le*` / `__be*` typedefs |
+| `test_timeout_runtime` | `rg` is not installed on the T620 | `apt-get install ripgrep` on the host |
+| `test_native_compute` | the script pointed at `/home/geodd/…/open-gpu-doc/classes/compute` | the published QMD table is vendored in `tests/native-compute/include/`; `OPEN_GPU_DOC_DIR` still overrides it |
+| `guest_build` | `asm/unaligned.h` no longer exists in kernel 7.0 | `tests/vm/edu_adapter_test.c` selects `<linux/unaligned.h>` or `<asm/unaligned.h>` with `__has_include` |
+| `initramfs`, `guest`, `guest_iommu`, `result_gate` | cascade from `guest_build`; then `/init` could not be executed (`error -2`) because the host's busybox is dynamically linked and its loader was not in the initramfs; then `sudo -u geodd` did not exist on the T620 | `tools/vm/build_initramfs.sh` copies the loader and libraries into the initramfs; `tools/vm/run_guest.py` resolves the QEMU user and group at run time |
+| `live` | `target/compat32-rust-driver` was never built by any step | `tools/validate_all.sh` builds it; `tools/run_live_control.py` builds it on demand |
+
+### 12.3 A wrong compatibility shim of my own, corrected against upstream
+
+The kernel-7.0 port had added `NV_RS_HAVE_PCI_IRQ_LEGACY` with the claim that "Linux 6.12
+removed INTx support from the PCI core". **That claim was wrong**, and the guest test caught
+it: the INTx iteration of the guest ladder panicked in `nv_rs_irq_prepare_cold_pci`.
+
+Upstream `include/linux/pci.h` shows what actually happened:
+
+| Kernel | Flag |
+|---|---|
+| v6.6, v6.7 | `PCI_IRQ_LEGACY` only |
+| v6.8 | `PCI_IRQ_INTX` introduced, `PCI_IRQ_LEGACY` kept as a deprecated alias |
+| v6.10 … v7.0 | `PCI_IRQ_LEGACY` removed, `PCI_IRQ_INTX` only |
+
+INTx was renamed, not removed. `kernel_compat.h` now selects the spelling with
+`NV_RS_PCI_IRQ_INTX` (`PCI_IRQ_INTX` from 6.8, `PCI_IRQ_LEGACY` before), and the INTx path
+works again: the guest now runs both the MSI and the INTx iteration.
+
+### 12.4 A stale expectation in the RM API guest test
+
+With the INTx path fixed, the guest ran both iterations (144 checks each) but the RM API
+userspace test failed at `tests/vm/rmapi_user_test.c:318`: it expected class `0x208f`
+(SubdeviceDiag) to answer `NOT_SUPPORTED`.
+
+The expectation is stale. Commit `f002da3` ("Port Tier 1 & Tier 2 580.178.04 subsystems"),
+the commit this project started from, added `CLASS_SUBDEVICE_DIAG` to the constructor table,
+so the class is built on the subdevice; the 19 REA-derived `0x208fxxxx` control handlers in
+`src/nvidia/src/rmapi/ctrl_ext8.rs` need exactly that. The recorded
+`reports/vm-adapter-validation.json` predates `f002da3`, so the guest step had been failing
+since then and nobody re-ran it.
+
+Instrumenting the call on the guest showed the ioctl succeeding with `status = 0` and the
+handle `0xcaf00002`; the `errno 22` in the failure message was stale, left over from an
+earlier `mmap` check in the same test.
+
+The test now expects the object to be constructed and frees it again (one assertion more,
+`RMAPI_USER_CHECKS` 457 → 458). The guest needs 1 GiB instead of 512 MiB, because the
+Proxmox 7.0 kernel reserves a large slice for itself and the rest of the RM API test
+allocates enough that a 512 MiB guest is killed by the OOM killer.
+
+### 12.5 Result
+
+`sh tools/validate_all.sh` on the T620 against the tree with the fixes above: every step
+passes, including `guest`, `guest_iommu`, `result_gate` and `live`. The guest produces two
+module results (144 checks each, one per IRQ mode) and two RM API userspace results
+(458 checks each).
